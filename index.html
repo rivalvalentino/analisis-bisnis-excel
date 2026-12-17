@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Analisis Bisnis Excel — Pre-processing, ETL, Auto Dashboard</title>
+<meta name="description" content="Unggah file Excel/CSV, bersihkan data, olah dengan ETL, dapatkan dashboard otomatis dan laporan siap cetak. Semua diproses di browser.">
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<style>
+:root{--teal:#0f766e;--teal2:#14b8a6;--bg:#f4f7f7;--card:#fff;--ink:#123;--mut:#678;--line:#dde7e5}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:linear-gradient(120deg,#0b3b37,var(--teal));color:#fff;padding:28px 20px}
+header h1{margin:0 0 6px;font-size:26px}header p{margin:0;opacity:.9;max-width:760px}
+main{max-width:1150px;margin:0 auto;padding:20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin-bottom:16px;box-shadow:0 2px 10px rgba(0,40,35,.05)}
+.drop{border:2px dashed var(--teal2);border-radius:14px;padding:34px;text-align:center;cursor:pointer;background:#f0fdf9}
+.drop:hover{background:#e6fbf3}.drop b{color:var(--teal)}
+button{background:var(--teal);color:#fff;border:0;border-radius:9px;padding:9px 16px;cursor:pointer;font-size:14px}
+button.sec{background:#e6f2f0;color:var(--teal)}button:disabled{opacity:.45;cursor:not-allowed}
+select,input{padding:8px;border:1px solid var(--line);border-radius:8px;font-size:14px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.kpi{background:linear-gradient(140deg,#f0fdf9,#fff);border:1px solid var(--line);border-radius:12px;padding:14px}
+.kpi small{color:var(--mut);text-transform:uppercase;letter-spacing:.05em}.kpi div{font-size:21px;font-weight:700;color:var(--teal);margin-top:4px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{border:1px solid var(--line);padding:6px 8px;text-align:left}
+th{background:var(--teal);color:#fff}.scroll{overflow:auto;max-height:380px}
+h2{margin:4px 0 12px;font-size:18px;color:#0b3b37}.mut{color:var(--mut);font-size:13px}
+canvas{width:100%;height:240px}
+@media print{header,.noprint{display:none}body{background:#fff}.card{box-shadow:none;break-inside:avoid}}
+</style>
+</head>
+<body>
+<header>
+<h1>Analisis Bisnis Excel</h1>
+<p>Pre-processing, ETL, dan auto dashboard dari file Excel/CSV — langsung di browser, data tidak diunggah ke server. Cetak laporan A4 dari tombol laporan.</p>
+</header>
+<main>
+<section class="card noprint">
+<div class="drop" id="drop"><b>Klik atau seret file Excel/CSV ke sini</b><br><span class="mut">.xlsx, .xls, .ods, .csv — bisa beberapa sheet</span></div>
+<input type="file" id="file" accept=".xlsx,.xls,.ods,.csv" hidden>
+<div class="row" style="margin-top:12px">
+<label>Sheet <select id="sheet" disabled></select></label>
+<button id="clean" disabled>Bersihkan Otomatis</button>
+<button id="report" class="sec" disabled>Cetak Laporan</button>
+<button id="export" class="sec" disabled>Ekspor Data Bersih (CSV)</button>
+<span class="mut" id="status">Belum ada file.</span>
+</div>
+</section>
+<section class="card" id="profileCard" hidden><h2>Profil &amp; Kualitas Data</h2><div class="scroll" id="profile"></div></section>
+<section class="card" id="dashCard" hidden>
+<h2>Auto Dashboard</h2>
+<div class="row noprint" style="margin-bottom:12px">
+<label>Kolom nilai <select id="valCol"></select></label>
+<label>Kolom kategori <select id="catCol"></select></label>
+<label>Kolom tanggal <select id="dateCol"></select></label>
+</div>
+<div class="kpis" id="kpis"></div>
+<div class="grid" style="margin-top:16px">
+<div><h2>Per Kategori</h2><canvas id="bar" width="640" height="480"></canvas></div>
+<div><h2>Tren Bulanan</h2><canvas id="line" width="640" height="480"></canvas></div>
+</div>
+<h2 style="margin-top:16px">Tabel Ringkasan</h2><div class="scroll" id="summary"></div>
+</section>
+<section class="card" id="dataCard" hidden><h2>Data</h2><div class="scroll" id="data"></div></section>
+<p class="mut noprint">Data hanya hidup selama halaman terbuka. Unduh hasil olahan sebelum menutup halaman.</p>
+</main>
+<script>
+let wb=null,rows=[],cols=[],fileName="";
+const $=id=>document.getElementById(id);
+const rp=v=>"Rp "+Math.round(v).toLocaleString("id-ID");
+const num=v=>{if(typeof v==="number")return v;if(v==null)return NaN;
+  let s=String(v).replace(/rp/gi,"").trim();
+  if(/^-?[\d.]+,\d+$/.test(s))s=s.replace(/\./g,"").replace(",",".");
+  else s=s.replace(/,/g,"");return parseFloat(s)};
+function load(f){fileName=f.name;f.arrayBuffer().then(b=>{
+  wb=XLSX.read(b,{type:"array",cellDates:true});
+  $("sheet").innerHTML=wb.SheetNames.map(s=>`<option>${s}</option>`).join("");
+  $("sheet").disabled=false;pickSheet();});}
+function pickSheet(){
+  const ws=wb.Sheets[$("sheet").value];
+  const aoa=XLSX.utils.sheet_to_json(ws,{header:1,defval:null,raw:true});
+  cols=(aoa[0]||[]).map((c,i)=>String(c??("Kolom "+(i+1))).trim());
+  rows=aoa.slice(1).filter(r=>r.some(v=>v!==null&&v!==""))
+    .map(r=>Object.fromEntries(cols.map((c,i)=>[c,r[i]??null])));
+  $("status").textContent=`${fileName} — sheet ${$("sheet").value}: ${rows.length} baris, ${cols.length} kolom.`;
+  ["clean","report","export"].forEach(id=>$(id).disabled=false);
+  fillSelects();render();}
+function fillSelects(){
+  const numeric=cols.filter(c=>rows.some(r=>!isNaN(num(r[c]))));
+  const cats=cols.filter(c=>new Set(rows.map(r=>r[c])).size<=30);
+  const dates=cols.filter(c=>rows.some(r=>r[c]instanceof Date||/^\d{4}-\d{2}-\d{2}/.test(String(r[c]))));
+  $("valCol").innerHTML=numeric.map(c=>`<option>${c}</option>`).join("");
+  $("catCol").innerHTML=cats.map(c=>`<option>${c}</option>`).join("");
+  $("dateCol").innerHTML="<option value=''>—</option>"+dates.map(c=>`<option>${c}</option>`).join("");
+  const pref=(id,words)=>{const o=[...$(id).options].find(o=>words.some(w=>o.value.toLowerCase().includes(w)));if(o)$(id).value=o.value};
+  pref("valCol",["total","penjualan","omzet","amount","harga"]);pref("catCol",["kategori","cabang","produk","category"]);
+  pref("dateCol",["tanggal","date","tgl"]);}
+function profile(){
+  const seen=new Set();let dup=0;
+  rows.forEach(r=>{const k=JSON.stringify(r);if(seen.has(k))dup++;seen.add(k)});
+  let html=`<p class="mut">Duplikat terdeteksi: <b>${dup}</b> baris.</p><table><tr><th>Kolom</th><th>Tipe</th><th>Kosong</th><th>Unik</th><th>Contoh</th></tr>`;
+  cols.forEach(c=>{const vals=rows.map(r=>r[c]);
+    const miss=vals.filter(v=>v===null||v==="").length;
+    const type=vals.some(v=>v instanceof Date)?"Tanggal":vals.filter(v=>!isNaN(num(v))).length>vals.length/2?"Angka":"Teks";
+    html+=`<tr><td>${c}</td><td>${type}</td><td>${miss}</td><td>${new Set(vals).size}</td><td>${vals.find(v=>v!==null)??""}</td></tr>`});
+  $("profile").innerHTML=html+"</table>";$("profileCard").hidden=false;}
+function agg(col,val){const m=new Map();
+  rows.forEach(r=>{const k=String(r[col]??"(kosong)");m.set(k,(m.get(k)||0)+(num(r[val])||0))});
+  return [...m.entries()].sort((a,b)=>b[1]-a[1]);}
+function bars(id,data){const c=$(id),x=c.getContext("2d");x.clearRect(0,0,c.width,c.height);
+  const top=data.slice(0,8),max=Math.max(...top.map(d=>d[1]),1);
+  top.forEach((d,i)=>{const y=20+i*56,w=(c.width-230)*d[1]/max;
+    x.fillStyle="#123";x.font="20px system-ui";x.fillText(String(d[0]).slice(0,16),8,y+24);
+    x.fillStyle="#0f766e";x.fillRect(180,y,Math.max(w,2),30);
+    x.fillStyle="#678";x.fillText(rp(d[1]),186+Math.max(w,2),y+24)});}
+function line(id,data){const c=$(id),x=c.getContext("2d");x.clearRect(0,0,c.width,c.height);
+  if(!data.length){x.fillStyle="#678";x.font="20px system-ui";x.fillText("Tidak ada kolom tanggal.",20,60);return}
+  const max=Math.max(...data.map(d=>d[1]),1),px=i=>60+i*(c.width-110)/Math.max(data.length-1,1),
+        py=v=>c.height-60-(c.height-120)*v/max;
+  x.strokeStyle="#0f766e";x.lineWidth=4;x.beginPath();
+  data.forEach((d,i)=>i?x.lineTo(px(i),py(d[1])):x.moveTo(px(i),py(d[1])));x.stroke();
+  x.font="18px system-ui";data.forEach((d,i)=>{x.fillStyle="#0f766e";
+    x.beginPath();x.arc(px(i),py(d[1]),6,0,7);x.fill();
+    x.fillStyle="#123";x.fillText(d[0],px(i)-30,c.height-24);
+    x.fillStyle="#678";x.fillText((d[1]/1e6).toFixed(1)+" jt",px(i)-30,py(d[1])-14)});}
+function render(){profile();
+  const val=$("valCol").value,cat=$("catCol").value,dc=$("dateCol").value;
+  const vals=rows.map(r=>num(r[val])).filter(v=>!isNaN(v));
+  const total=vals.reduce((a,b)=>a+b,0);
+  const byCat=agg(cat,val);
+  $("kpis").innerHTML=[["Total "+val,rp(total)],["Baris data",rows.length.toLocaleString("id-ID")],
+    ["Rata-rata",rp(total/Math.max(vals.length,1))],["Teratas ("+cat+")",byCat[0]?byCat[0][0]:"-"]]
+    .map(k=>`<div class="kpi"><small>${k[0]}</small><div>${k[1]}</div></div>`).join("");
+  bars("bar",byCat);
+  const months=new Map();
+  if(dc)rows.forEach(r=>{const d=r[dc]instanceof Date?r[dc]:new Date(r[dc]);
+    if(!isNaN(d)){const k=d.toISOString().slice(0,7);months.set(k,(months.get(k)||0)+(num(r[val])||0))}});
+  line("line",[...months.entries()].sort());
+  $("summary").innerHTML="<table><tr><th>"+cat+"</th><th>Total</th><th>Porsi</th></tr>"+
+    byCat.map(d=>`<tr><td>${d[0]}</td><td>${rp(d[1])}</td><td>${total?(d[1]/total*100).toFixed(1):0}%</td></tr>`).join("")+"</table>";
+  $("dashCard").hidden=false;
+  $("data").innerHTML="<table><tr>"+cols.map(c=>`<th>${c}</th>`).join("")+"</tr>"+
+    rows.slice(0,200).map(r=>"<tr>"+cols.map(c=>`<td>${r[c]instanceof Date?r[c].toISOString().slice(0,10):(r[c]??"")}</td>`).join("")+"</tr>").join("")+"</table>"+
+    (rows.length>200?`<p class="mut">Menampilkan 200 dari ${rows.length} baris.</p>`:"");
+  $("dataCard").hidden=false;}
+$("clean").onclick=()=>{const before=rows.length,seen=new Set();
+  rows=rows.filter(r=>{const k=JSON.stringify(r);if(seen.has(k))return false;seen.add(k);return true});
+  cols.forEach(c=>{const nums=rows.map(r=>num(r[c])).filter(v=>!isNaN(v)).sort((a,b)=>a-b);
+    if(nums.length>rows.length/2){const med=nums[Math.floor(nums.length/2)];
+      rows.forEach(r=>{if(r[c]===null||r[c]==="")r[c]=med;else if(!isNaN(num(r[c])))r[c]=num(r[c])})}});
+  $("status").textContent=`Pembersihan selesai: ${before} → ${rows.length} baris, nilai kosong numerik diisi median.`;
+  fillSelects();render();};
+$("export").onclick=()=>{const csv=[cols.join(";")].concat(rows.map(r=>cols.map(c=>JSON.stringify(r[c]instanceof Date?r[c].toISOString().slice(0,10):(r[c]??""))).join(";"))).join("\n");
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\ufeff"+csv],{type:"text/csv"}));
+  a.download="data-bersih.csv";a.click();};
+$("report").onclick=()=>window.print();
+$("drop").onclick=()=>$("file").click();
+$("file").onchange=e=>e.target.files[0]&&load(e.target.files[0]);
+$("sheet").onchange=pickSheet;
+["valCol","catCol","dateCol"].forEach(id=>$(id).onchange=render);
+["dragover","drop"].forEach(ev=>$("drop").addEventListener(ev,e=>{e.preventDefault();
+  if(ev==="drop"&&e.dataTransfer.files[0])load(e.dataTransfer.files[0])}));
+</script>
+</body>
+</html>
